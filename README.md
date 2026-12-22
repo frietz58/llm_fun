@@ -104,6 +104,47 @@ uv run chat-base-model --show-tokens --temperature 0
 - `decoded`: the same token turned back into text.
 
 
+## `sft`: supervised fine-tuning (stage 1)
+
+Code: [`src/llm_fun/sft.py`](src/llm_fun/sft.py). **Full-parameter** SFT (every
+weight is updated, no LoRA) with TRL's `SFTTrainer`, on a random subset of the
+[Tülu 3 SFT mixture](https://huggingface.co/datasets/allenai/tulu-3-sft-mixture)
+(general chat, math, code, constrained instruction following, safety, ...).
+
+```bash
+uv run sft                                     # Qwen3-0.6B-Base, 5,000 conversations, 1 epoch
+uv run sft --model Qwen/Qwen3-1.7B-Base
+uv run sft --num-samples 300 --max-steps 10    # smoke test (~2 min of training)
+./run_benchmarks.sh checkpoints/Qwen3-0.6B-Base-sft smoke --chat-template   # then evaluate
+```
+
+What it does:
+- **Data:** a seeded random sample of `--num-samples` conversations. Ones longer
+  than `--max-length` (1,024 tokens) are dropped rather than truncated
+  mid-answer, and `--eval-samples` (100) are held out for a validation loss.
+  The first run downloads the full mixture (1.4 GB, cached afterwards).
+- **Chat format:** the tokenizer gets a plain ChatML template
+  (`<|im_start|>user\n…<|im_end|>\n<|im_start|>assistant\n…<|im_end|>`) and
+  `<|im_end|>` becomes the end-of-sequence token. Qwen's own template carries
+  tool-calling and `<think>` machinery we don't need.
+- **Loss on assistant tokens only** (`assistant_only_loss`): for
+  *User: What is 2+2? / Assistant: 4.*, the model is trained on `4.<|im_end|>`
+  and nothing else. Training on the `<|im_end|>` is what teaches it to stop.
+- **Optimisation:** fp32 master weights with bf16 autocast (pure bf16 weights
+  would lose updates at lr ≈ 1e-5), AdamW, lr 2e-5 with 3% warm-up and linear
+  decay, effective batch 32 (`--batch-size 4` × `--grad-accum 8`), gradient
+  checkpointing, length-grouped batches (less padding).
+- **Output** in `checkpoints/<model>-sft/` (git-ignored): the model in bf16,
+  the tokenizer with the chat template, and `train_log.json` (all losses and
+  settings).
+
+Memory and time on an M5 Pro (64 GB):
+
+| Model | Memory (weights + grads + AdamW, fp32) | Throughput (measured, 0.6B) | 5,000 conversations, 1 epoch |
+|---|---|---|---|
+| Qwen3-0.6B-Base | ~10 GB + activations | ~1,150 tokens/s | **~25–30 min** (estimate) |
+| Qwen3-1.7B-Base | ~28 GB + activations | ~3× slower (estimate) | **~1.5 h** (estimate) |
+
 ## `benchmark`: evaluate a checkpoint
 
 Code: [`src/llm_fun/benchmark.py`](src/llm_fun/benchmark.py) and
