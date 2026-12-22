@@ -2,9 +2,10 @@
 
 ```bash
 uv sync
+uv run hf auth login
 ```
 
-Installs `torch`, `transformers`, `accelerate`, `datasets`, `trl` and `peft`.
+Installs `torch`, `transformers`, `accelerate`, `datasets`, `trl` and `peft`, then login to HF.
 
 ## `chat-base-model`: talk to a base model
 
