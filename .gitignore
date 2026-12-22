@@ -8,3 +8,6 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Per-sample eval outputs: large, regenerable (scores live in results.json / SUMMARY.md)
+evals/**/samples.jsonl

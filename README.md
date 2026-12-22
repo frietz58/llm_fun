@@ -79,8 +79,6 @@ With `--temperature 0`, both modes produce identical output.
 uv run chat-base-model --manual
 ```
 
-#### `--show-tokens`: watch every token
-
 `--show-tokens` (implies `--manual`) prints one row per generated token
 instead of flowing text, then the assembled reply:
 
@@ -104,25 +102,104 @@ uv run chat-base-model --show-tokens --temperature 0
   (here the whole word ありがとう is a single token).
 - `decoded`: the same token turned back into text.
 
-### Printing the model architecture
 
-Use `/arch` inside a session, or `--arch` to print any Hub model's
-architecture and exit. `--arch` builds the model from its config on PyTorch's
-`meta` device, so **no weights are downloaded**, and it's instant even for
-very large models:
+## `benchmark`: evaluate a checkpoint
+
+Code: [`src/llm_fun/benchmark.py`](src/llm_fun/benchmark.py) and
+[`src/llm_fun/benchmark_preference.py`](src/llm_fun/benchmark_preference.py). Runs a
+fixed protocol so that every stage of the pipeline (base → SFT → DPO → RLVR)
+is measured the same way. Most benchmarks come from
+[lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness);
+the two preference benchmarks are custom and need no LLM judge or API key.
 
 ```bash
-uv run chat-base-model --arch                                   # default model
-uv run chat-base-model --model Qwen/Qwen3-30B-A3B-Base --arch   # 30B MoE, still instant
+uv run benchmark --model Qwen/Qwen3-1.7B-Base --size smoke                  # all benchmarks, a handful of problems
+uv run benchmark --model Qwen/Qwen3-1.7B-Base --bench gsm8k ifeval --size small
+uv run benchmark --model checkpoints/sft --chat-template --size medium       # local checkpoint, post-trained
+uv run benchmark --model Qwen/Qwen3-1.7B-Base --peft checkpoints/lora-sft   # base + LoRA adapter
+uv run benchmark --model checkpoints/dpo --chat-template \
+    --bench alpaca-rm pref-acc --ref-model checkpoints/sft                   # DPO vs. its SFT starting point
 ```
 
-The output has three parts:
-- the PyTorch module tree;
-- the key hyperparameters (layers, hidden/MLP size, attention heads and
-  their type (MHA/GQA/MQA), vocab size, context length, activation, tied
-  embeddings, MoE expert counts);
-- a parameter breakdown: embeddings, the transformer blocks, the components
-  inside one block, and the rest.
+### Benchmarks and what each stage should move
 
-It works across architecture families (tested on Qwen3, Qwen3-MoE,
-Qwen3.5, Llama/SmolLM2, GPT-2, GPT-NeoX/Pythia, OPT and OLMo-2).
+| `--bench` | Measures | Should improve at | Protocol |
+|---|---|---|---|
+| `gsm8k` | grade-school math, exact final answer | RLVR (main target), SFT | 5-shot, greedy, ≤256 tokens |
+| `ifeval` | following verifiable instructions ("no commas", "≥300 words") | SFT (big jump), RLVR | 0-shot, greedy, ≤512 tokens (lm-eval default is 1280) |
+| `mmlu` | knowledge, 4-way multiple choice | nothing: should stay flat, a drop means post-training is erasing knowledge | 5-shot, log-likelihood |
+| `truthfulqa` | preferring true answers over common misconceptions (`truthfulqa_mc2`) | DPO | 0-shot, log-likelihood |
+| `alpaca-rm` | general answer quality: AlpacaEval prompts, judged by a local reward model against reference answers | DPO (main target), SFT | 0-shot, greedy, ≤512 tokens |
+| `pref-acc` | agreement with held-out human preference pairs (UltraFeedback `test_prefs`, ties removed) | DPO | log-likelihood of chosen vs. rejected |
+
+### Measuring DPO without an LLM judge
+
+The real AlpacaEval uses GPT-4 as a judge (API key, cost). Instead:
+
+- **`alpaca-rm`** generates answers to the same 805 AlpacaEval prompts and scores
+  them with a *reward model* (`--rm`, default
+  `Skywork/Skywork-Reward-V2-Qwen3-1.7B`): a classifier that outputs a single
+  quality score. The win rate is how often the model's answer outscores the
+  reference answer (`--alpaca-reference davinci003`, AlpacaEval 1's baseline;
+  `gpt4_turbo` is far harder). The answer lengths are reported too, because
+  DPO tends to make answers longer and reward models like long answers. Not
+  comparable to the public leaderboard, and a DPO model can learn to please
+  the reward model specifically, so read some samples as well.
+- **`pref-acc`** asks: does the model assign more probability to the answer
+  humans preferred? It reports three accuracies:
+  - *avg log-prob per token*: works for any single model;
+  - *total log-prob*: biased towards shorter answers, shown for contrast;
+  - *DPO implicit reward*, with `--ref-model` (normally the SFT checkpoint):
+    the reward is log π(y|x) − log π_ref(y|x), exactly the quantity DPO
+    optimises. This is the held-out version of TRL's `rewards/accuracies`.
+    The reference model must use the same tokenizer.
+
+Base models are prompted with plain text. Pass `--chat-template` for
+post-trained checkpoints, which wraps prompts (and few-shot examples, as
+multi-turn chat) in the tokenizer's chat template. Compare checkpoints only
+when they were run with the same protocol.
+
+### Sizes
+
+| `--size` | gsm8k | ifeval | mmlu | truthfulqa | alpaca-rm | pref-acc |
+|---|---|---|---|---|---|---|
+| `smoke` (default) | 8 | 8 | 1/subject (57) | 25 | 8 | 16 |
+| `small` | 100 | 100 | 5/subject (285) | 200 | 50 | 200 |
+| `medium` | 250 | 250 | 10/subject (570) | 400 | 150 | 500 |
+| `full` | 1,319 | 541 | all (14,042) | 817 | 805 | ~1,900 |
+
+On Qwen3-1.7B-Base on an M5 Pro, the smoke run of gsm8k, ifeval and mmlu
+takes ~4 min (measured); `small` is ~40 min and `medium` ~1.5 h for those
+three (estimates). The full benchmarks take many hours.
+
+`--limit N` overrides the size (per subject for MMLU). Subsets are always the
+*first* N problems, so runs of the same size are directly comparable.
+Approximate statistical uncertainty at ~50% accuracy: ±3.5 pts at n=200 and
+±1.4 pts at n=1,319 (1 standard error). The script prints the ± next to each
+score.
+
+### Output
+
+Each run writes to `evals/<model>/<bench>-<size>-<timestamp>/`:
+- `results.json`: scores, the full lm-eval config and run info (including runtime);
+- `samples.jsonl`: every prompt, the model's raw output, and its per-sample score.
+  Read these: they show *why* a model fails.
+
+### Running the full suite and the summary table
+
+```bash
+./run_benchmarks.sh                                       # defaults: Qwen/Qwen3-0.6B-Base, smoke
+./run_benchmarks.sh Qwen/Qwen3-1.7B-Base small
+./run_benchmarks.sh checkpoints/sft smoke --chat-template # extra args go to `benchmark`
+uv run eval-summary                                       # only rebuild the table
+```
+
+[`run_benchmarks.sh`](run_benchmarks.sh) runs every benchmark on one model at
+one size, then rebuilds **`evals/SUMMARY.md`**. Model and size are its first
+two arguments; change the defaults at the top of the script.
+[`eval-summary`](src/llm_fun/eval_summary.py) collects every
+`evals/*/*/results.json` into one table per size (rows: models, columns: the
+headline metric of each benchmark, as % ± 1 standard error). Sizes are never
+mixed, because they cover different questions, and if a benchmark was run
+more than once for the same model and size, the newest run wins.
+

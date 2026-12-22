@@ -10,6 +10,7 @@ requires-python = ">=3.14"
 dependencies = [
     "accelerate>=1.16.0",
     "datasets>=5.2.0",
+    "lm-eval[ifeval]>=0.4.13",
     "peft>=0.22.0",
     "torch>=2.16.0",
     "transformers>=5.27.1",
@@ -19,6 +20,8 @@ dependencies = [
 [project.scripts]
 llm-fun = "llm_fun:main"
 chat-base-model = "llm_fun.chat_base_model:main"
+benchmark = "llm_fun.benchmark:main"
+eval-summary = "llm_fun.eval_summary:main"
 
 [build-system]
 requires = ["uv_build>=0.13.12,<0.14.0"]

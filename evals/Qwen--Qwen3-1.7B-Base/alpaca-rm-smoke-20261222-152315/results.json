@@ -1,0 +1,26 @@
+{
+  "results": {
+    "alpaca-rm": {
+      "win_rate,none": 0.25,
+      "win_rate_stderr,none": 0.15309310892394862,
+      "reward_model,none": -1.1636962890625,
+      "reward_reference,none": 0.904296875,
+      "words_model,none": 96.0,
+      "words_reference,none": 77.375,
+      "empty_answers,none": 0,
+      "sample_len": 8,
+      "reward_model_name": "Skywork/Skywork-Reward-V2-Qwen3-1.7B",
+      "reference": "davinci003",
+      "max_new_tokens": 512
+    }
+  },
+  "run": {
+    "model": "Qwen/Qwen3-1.7B-Base",
+    "peft": null,
+    "bench": "alpaca-rm",
+    "size": "smoke",
+    "limit": 8,
+    "chat_template": false,
+    "seconds": 482.4
+  }
+}
